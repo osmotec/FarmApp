@@ -447,11 +447,11 @@
             </div>
             <div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #ddd;">
                 <span>Efectivo Recibido:</span>
-                <span id="cartaEfectivoTexto" style="white-space: nowrap;">Q0.00</span>
+                <span id="cartaEfectivoTexto" style="white-space: nowrap;">Q0.00</strong>
             </div>
             <div style="display: flex; justify-content: space-between; padding: 4px 0; font-weight: bold; color: #0D47A1;">
                 <span>Su Vuelto:</span>
-                <span id="cartaVueltoTexto" style="white-space: nowrap;">Q0.00</span>
+                <span id="cartaVueltoTexto" style="white-space: nowrap;">Q0.00</strong>
             </div>
         </div>
     </div>
@@ -1459,15 +1459,17 @@
             unsubscribeInventario = null;
         }
 
-        const qInv = query(
-            collection(db, "inventario_farmacia"),
-            where("sucursal", "==", nombreSucursal)
-        );
+        const qInv = query(collection(db, "inventario_farmacia"));
 
         unsubscribeInventario = onSnapshot(qInv, (snapshot) => {
-            const listaSucursal = [];
+            const listaCompleta = [];
             snapshot.forEach((docSnap) => {
-                listaSucursal.push(prepararProducto(docSnap));
+                listaCompleta.push(prepararProducto(docSnap));
+            });
+
+            const listaSucursal = listaCompleta.filter(p => {
+                const rawSuc = p.sucursal;
+                return !rawSuc || rawSuc === SUCURSAL_DEFAULT || rawSuc === nombreSucursal;
             });
 
             indexarInventarioEnMemoria(listaSucursal);
@@ -1520,12 +1522,17 @@
         const procesarSnapshotVentas = (snapshot) => {
             const lista = [];
             snapshot.forEach((docSnap) => {
-                lista.push({ id: docSnap.id, ...docSnap.data() });
+                const data = docSnap.data();
+                const sucDoc = normalizarSucursalDoc(data);
+                if (!data.sucursal || sucDoc === SUCURSAL_DEFAULT || sucDoc === nombreSucursalRep) {
+                    lista.push({ id: docSnap.id, ...data, sucursal: sucDoc });
+                }
             });
 
-            const pendientesSucursal = leerVentasPendientes().filter(
-                v => normalizarSucursalDoc(v) === nombreSucursalRep
-            );
+            const pendientesSucursal = leerVentasPendientes().filter(v => {
+                const sucPend = normalizarSucursalDoc(v);
+                return !v.sucursal || sucPend === SUCURSAL_DEFAULT || sucPend === nombreSucursalRep;
+            });
 
             const combinadas = [...pendientesSucursal, ...lista].sort((a, b) =>
                 String(b.fechaHora || b.fecha || "").localeCompare(String(a.fechaHora || a.fecha || ""))
@@ -1543,17 +1550,13 @@
 
         const qOrdenada = query(
             collection(db, "ventas_farmacia"),
-            where("sucursal", "==", nombreSucursalRep),
             orderBy("fechaHora", "desc"),
             limit(400)
         );
 
         unsubscribeVentas = onSnapshot(qOrdenada, procesarSnapshotVentas, (error) => {
             console.warn("Fallback sin orderBy en ventas_farmacia:", error);
-            const qSimple = query(
-                collection(db, "ventas_farmacia"),
-                where("sucursal", "==", nombreSucursalRep)
-            );
+            const qSimple = query(collection(db, "ventas_farmacia"));
             unsubscribeVentas = onSnapshot(qSimple, procesarSnapshotVentas, (err2) => {
                 console.error("Error al leer ventas de la sucursal:", err2);
             });
@@ -1605,10 +1608,13 @@
             }
             if (navigator.onLine) {
                 try {
-                    const snapInvRep = await getDocs(
-                        query(collection(db, "inventario_farmacia"), where("sucursal", "==", sucursalReporteFiltro))
-                    );
-                    const listaFresca = snapInvRep.docs.map(d => prepararProducto(d));
+                    const snapInvRep = await getDocs(collection(db, "inventario_farmacia"));
+                    const listaFresca = snapInvRep.docs
+                        .map(d => prepararProducto(d))
+                        .filter(p => {
+                            const rawSuc = p.sucursal;
+                            return !rawSuc || rawSuc === SUCURSAL_DEFAULT || rawSuc === sucursalReporteFiltro;
+                        });
                     inventarioReporteFiltrado = listaFresca;
                     guardarCacheInventarioLocal(sucursalReporteFiltro, listaFresca);
                 } catch (e) {
@@ -2643,10 +2649,13 @@
                         };
                     });
                 } else if (navigator.onLine) {
-                    const snapInvRep = await getDocs(
-                        query(collection(db, "inventario_farmacia"), where("sucursal", "==", sucursalReporteFiltro))
-                    );
-                    inventarioReporteFiltrado = snapInvRep.docs.map(d => prepararProducto(d));
+                    const snapInvRep = await getDocs(collection(db, "inventario_farmacia"));
+                    inventarioReporteFiltrado = snapInvRep.docs
+                        .map(d => prepararProducto(d))
+                        .filter(p => {
+                            const rawSuc = p.sucursal;
+                            return !rawSuc || rawSuc === SUCURSAL_DEFAULT || rawSuc === sucursalReporteFiltro;
+                        });
                 }
             }
             if (reportesDesactualizados) {
@@ -3242,12 +3251,14 @@
 
         if (navigator.onLine) {
             try {
-                const qSucursal = query(
-                    collection(db, "ventas_farmacia"),
-                    where("sucursal", "==", sucursalReporteFiltro)
-                );
-                const snap = await getDocs(qSucursal);
-                baseVentas = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                const snap = await getDocs(collection(db, "ventas_farmacia"));
+                baseVentas = snap.docs
+                    .map(d => {
+                        const data = d.data();
+                        const sucDoc = normalizarSucursalDoc(data);
+                        return { id: d.id, ...data, sucursal: sucDoc };
+                    })
+                    .filter(v => !v.sucursal || v.sucursal === SUCURSAL_DEFAULT || v.sucursal === sucursalReporteFiltro);
             } catch (err) {
                 console.warn("Usando ventas cargadas en memoria por error de consulta/red:", err);
             }
