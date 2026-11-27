@@ -1095,6 +1095,14 @@
         return `${año}-${mes}`;
     }
 
+    function perteneceASucursal(docSucursal, sucursalObjetivo) {
+        const sucDoc = String(docSucursal || "").trim();
+        if (sucursalObjetivo === SUCURSAL_DEFAULT) {
+            return !sucDoc || sucDoc === SUCURSAL_DEFAULT;
+        }
+        return sucDoc === sucursalObjetivo;
+    }
+
     function guardarCacheSucursalesLocal(lista) {
         try {
             localStorage.setItem(CLAVE_SUCURSALES_CACHE, JSON.stringify(lista || []));
@@ -1203,14 +1211,16 @@
         const cached = leerCacheInventarioLocal(nombreSucursal);
         if (cached.length === 0) return false;
 
-        const preparados = cached.map(raw => {
-            const sucursalNorm = normalizarSucursalDoc(raw);
-            return {
-                ...raw,
-                sucursal: sucursalNorm,
-                _busqueda: `${raw.nombre || ""} ${raw.codigo || ""} ${raw.estante || ""} ${raw.proveedor || ""} ${sucursalNorm}`.toLowerCase()
-            };
-        });
+        const preparados = cached
+            .filter(raw => perteneceASucursal(raw.sucursal, nombreSucursal))
+            .map(raw => {
+                const sucursalNorm = normalizarSucursalDoc(raw);
+                return {
+                    ...raw,
+                    sucursal: sucursalNorm,
+                    _busqueda: `${raw.nombre || ""} ${raw.codigo || ""} ${raw.estante || ""} ${raw.proveedor || ""} ${sucursalNorm}`.toLowerCase()
+                };
+            });
 
         indexarInventarioEnMemoria(preparados);
         if (sucursalReporteFiltro === nombreSucursal) {
@@ -1467,10 +1477,7 @@
                 listaCompleta.push(prepararProducto(docSnap));
             });
 
-            const listaSucursal = listaCompleta.filter(p => {
-                const rawSuc = p.sucursal;
-                return !rawSuc || rawSuc === SUCURSAL_DEFAULT || rawSuc === nombreSucursal;
-            });
+            const listaSucursal = listaCompleta.filter(p => perteneceASucursal(p.sucursal, nombreSucursal));
 
             indexarInventarioEnMemoria(listaSucursal);
             guardarCacheInventarioLocal(nombreSucursal, listaSucursal);
@@ -1524,15 +1531,14 @@
             snapshot.forEach((docSnap) => {
                 const data = docSnap.data();
                 const sucDoc = normalizarSucursalDoc(data);
-                if (!data.sucursal || sucDoc === SUCURSAL_DEFAULT || sucDoc === nombreSucursalRep) {
+                if (perteneceASucursal(data.sucursal, nombreSucursalRep)) {
                     lista.push({ id: docSnap.id, ...data, sucursal: sucDoc });
                 }
             });
 
-            const pendientesSucursal = leerVentasPendientes().filter(v => {
-                const sucPend = normalizarSucursalDoc(v);
-                return !v.sucursal || sucPend === SUCURSAL_DEFAULT || sucPend === nombreSucursalRep;
-            });
+            const pendientesSucursal = leerVentasPendientes().filter(v =>
+                perteneceASucursal(v.sucursal, nombreSucursalRep)
+            );
 
             const combinadas = [...pendientesSucursal, ...lista].sort((a, b) =>
                 String(b.fechaHora || b.fecha || "").localeCompare(String(a.fechaHora || a.fecha || ""))
@@ -1597,24 +1603,23 @@
         } else {
             const cachedRep = leerCacheInventarioLocal(sucursalReporteFiltro);
             if (cachedRep.length > 0) {
-                inventarioReporteFiltrado = cachedRep.map(raw => {
-                    const sucursalNorm = normalizarSucursalDoc(raw);
-                    return {
-                        ...raw,
-                        sucursal: sucursalNorm,
-                        _busqueda: `${raw.nombre || ""} ${raw.codigo || ""} ${raw.estante || ""} ${raw.proveedor || ""} ${sucursalNorm}`.toLowerCase()
-                    };
-                });
+                inventarioReporteFiltrado = cachedRep
+                    .filter(raw => perteneceASucursal(raw.sucursal, sucursalReporteFiltro))
+                    .map(raw => {
+                        const sucursalNorm = normalizarSucursalDoc(raw);
+                        return {
+                            ...raw,
+                            sucursal: sucursalNorm,
+                            _busqueda: `${raw.nombre || ""} ${raw.codigo || ""} ${raw.estante || ""} ${raw.proveedor || ""} ${sucursalNorm}`.toLowerCase()
+                        };
+                    });
             }
             if (navigator.onLine) {
                 try {
                     const snapInvRep = await getDocs(collection(db, "inventario_farmacia"));
                     const listaFresca = snapInvRep.docs
                         .map(d => prepararProducto(d))
-                        .filter(p => {
-                            const rawSuc = p.sucursal;
-                            return !rawSuc || rawSuc === SUCURSAL_DEFAULT || rawSuc === sucursalReporteFiltro;
-                        });
+                        .filter(p => perteneceASucursal(p.sucursal, sucursalReporteFiltro));
                     inventarioReporteFiltrado = listaFresca;
                     guardarCacheInventarioLocal(sucursalReporteFiltro, listaFresca);
                 } catch (e) {
@@ -1699,6 +1704,9 @@
     }
 
     async function borrarDocumentosPorSucursal(nombreColeccion, nombreSucursal) {
+        if (nombreSucursal === SUCURSAL_DEFAULT) {
+            return 0;
+        }
         const q = query(collection(db, nombreColeccion), where("sucursal", "==", nombreSucursal));
         const snap = await getDocs(q);
         let eliminados = 0;
@@ -2640,22 +2648,21 @@
             } else if (!inventarioReporteFiltrado || inventarioReporteFiltrado.length === 0) {
                 const cachedRep = leerCacheInventarioLocal(sucursalReporteFiltro);
                 if (cachedRep.length > 0) {
-                    inventarioReporteFiltrado = cachedRep.map(raw => {
-                        const sucursalNorm = normalizarSucursalDoc(raw);
-                        return {
-                            ...raw,
-                            sucursal: sucursalNorm,
-                            _busqueda: `${raw.nombre || ""} ${raw.codigo || ""} ${raw.estante || ""} ${raw.proveedor || ""} ${sucursalNorm}`.toLowerCase()
-                        };
-                    });
+                    inventarioReporteFiltrado = cachedRep
+                        .filter(raw => perteneceASucursal(raw.sucursal, sucursalReporteFiltro))
+                        .map(raw => {
+                            const sucursalNorm = normalizarSucursalDoc(raw);
+                            return {
+                                ...raw,
+                                sucursal: sucursalNorm,
+                                _busqueda: `${raw.nombre || ""} ${raw.codigo || ""} ${raw.estante || ""} ${raw.proveedor || ""} ${sucursalNorm}`.toLowerCase()
+                            };
+                        });
                 } else if (navigator.onLine) {
                     const snapInvRep = await getDocs(collection(db, "inventario_farmacia"));
                     inventarioReporteFiltrado = snapInvRep.docs
                         .map(d => prepararProducto(d))
-                        .filter(p => {
-                            const rawSuc = p.sucursal;
-                            return !rawSuc || rawSuc === SUCURSAL_DEFAULT || rawSuc === sucursalReporteFiltro;
-                        });
+                        .filter(p => perteneceASucursal(p.sucursal, sucursalReporteFiltro));
                 }
             }
             if (reportesDesactualizados) {
@@ -3258,7 +3265,7 @@
                         const sucDoc = normalizarSucursalDoc(data);
                         return { id: d.id, ...data, sucursal: sucDoc };
                     })
-                    .filter(v => !v.sucursal || v.sucursal === SUCURSAL_DEFAULT || v.sucursal === sucursalReporteFiltro);
+                    .filter(v => perteneceASucursal(v.sucursal, sucursalReporteFiltro));
             } catch (err) {
                 console.warn("Usando ventas cargadas en memoria por error de consulta/red:", err);
             }
