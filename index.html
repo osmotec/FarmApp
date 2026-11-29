@@ -1196,8 +1196,6 @@
         onSnapshot,
         query,
         where,
-        orderBy,
-        limit,
         getDocs,
         writeBatch
     } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
@@ -1242,11 +1240,14 @@
     let unsubscribeVentas = null;
     let unsubscribeClientes = null;
 
+    let inventarioCompletoNube = [];
+    let ventasCompletasNube = [];
+
     let inventarioGlobal = [];
     let inventarioReporteFiltrado = [];
     let mapaInventario = new Map();
     let mapaPorCodigo = new Map();
-    const LIMITE_FILAS_TABLA = 60;
+    const LIMITE_FILAS_TABLA = 200;
     let limiteActualInventario = LIMITE_FILAS_TABLA;
     let limiteActualVentas = LIMITE_FILAS_TABLA;
 
@@ -1728,6 +1729,74 @@
         mapaPorCodigo = nuevoMapaCodigo;
     }
 
+    function filtrarInventarioPorSucursalDesdeCompleta(nombreSucursal) {
+        return inventarioCompletoNube.filter(p => normalizarSucursalDoc(p) === nombreSucursal);
+    }
+
+    function aplicarInventarioSucursalActual() {
+        const listaSucursal = filtrarInventarioPorSucursalDesdeCompleta(sucursalActual);
+        indexarInventarioEnMemoria(listaSucursal);
+        guardarCacheInventarioLocal(sucursalActual, listaSucursal);
+
+        if (sucursalReporteFiltro === sucursalActual) {
+            inventarioReporteFiltrado = listaSucursal;
+            if (document.getElementById('tab-reportes').classList.contains('active')) {
+                actualizarReportesInventario(inventarioReporteFiltrado);
+            } else {
+                reportesDesactualizados = true;
+            }
+        }
+
+        if (document.getElementById('tab-ventas').classList.contains('active')) {
+            const textoVen = (document.getElementById('buscadorVentas')?.value || "").trim().toLowerCase();
+            if (textoVen) {
+                filtrarProductosVentasConDebounce();
+            } else {
+                renderizarVentas(inventarioGlobal);
+            }
+        }
+        if (document.getElementById('tab-inventario').classList.contains('active')) {
+            const textoInv = (document.getElementById('buscador')?.value || "").trim().toLowerCase();
+            if (textoInv) {
+                filtrarProductosConDebounce();
+            } else {
+                renderizarInventario(inventarioGlobal);
+            }
+            actualizarResumenInventario(inventarioGlobal);
+        }
+
+        const pendientes = leerVentasPendientes().length;
+        const sufijoPend = pendientes > 0 ? ` | ⏳ ${pendientes} pendiente(s)` : "";
+        const statusDiv = document.getElementById('syncStatus');
+        if (statusDiv && navigator.onLine) {
+            statusDiv.innerHTML = `✅ Conectado (${inventarioGlobal.length.toLocaleString()} prod. en ${sucursalActual} | Total nube: ${inventarioCompletoNube.length.toLocaleString()})${sufijoPend}`;
+            statusDiv.style.background = "#E8F5E9";
+            statusDiv.style.color = "#2E7D32";
+        }
+    }
+
+    function aplicarVentasSucursalReporte() {
+        const ventasSucursal = ventasCompletasNube.filter(
+            v => normalizarSucursalDoc(v) === sucursalReporteFiltro
+        );
+        const pendientesSucursal = leerVentasPendientes().filter(
+            v => normalizarSucursalDoc(v) === sucursalReporteFiltro
+        );
+
+        const combinadas = [...pendientesSucursal, ...ventasSucursal].sort((a, b) =>
+            String(b.fechaHora || b.fecha || "").localeCompare(String(a.fechaHora || a.fecha || ""))
+        );
+
+        ventasHistoricasGlobal = combinadas;
+        sincronizarCorteHoyDesdeVentas(ventasHistoricasGlobal);
+
+        if (document.getElementById('tab-reportes').classList.contains('active')) {
+            renderizarReportesDiariosYMensuales(ventasHistoricasGlobal);
+        } else {
+            reportesDesactualizados = true;
+        }
+    }
+
     function cargarInventarioDesdeCacheLocal(nombreSucursal) {
         const cached = leerCacheInventarioLocal(nombreSucursal);
         if (cached.length === 0) return false;
@@ -1985,57 +2054,41 @@
         cambiarSucursalReporte(document.getElementById('filtroSucursalReporte').value);
     }
 
-    function suscribirInventarioSucursal(nombreSucursal) {
+    function suscribirInventarioCompleto() {
         if (!db) return;
         if (unsubscribeInventario) {
             unsubscribeInventario();
             unsubscribeInventario = null;
         }
 
-        const qInv = query(
-            collection(db, "inventario_farmacia"),
-            where("sucursal", "==", nombreSucursal)
-        );
+        unsubscribeInventario = onSnapshot(collection(db, "inventario_farmacia"), (snapshot) => {
+            const todos = [];
+            const sucursalesDetectadas = new Set(sucursalesDisponibles);
 
-        unsubscribeInventario = onSnapshot(qInv, (snapshot) => {
-            const listaSucursal = [];
             snapshot.forEach((docSnap) => {
-                listaSucursal.push(prepararProducto(docSnap));
+                const prod = prepararProducto(docSnap);
+                todos.push(prod);
+                if (prod.sucursal) {
+                    sucursalesDetectadas.add(prod.sucursal);
+                }
             });
 
-            indexarInventarioEnMemoria(listaSucursal);
-            guardarCacheInventarioLocal(nombreSucursal, listaSucursal);
-
-            if (sucursalReporteFiltro === nombreSucursal) {
-                inventarioReporteFiltrado = listaSucursal;
-                if (document.getElementById('tab-reportes').classList.contains('active')) {
-                    actualizarReportesInventario(inventarioReporteFiltrado);
-                } else {
-                    reportesDesactualizados = true;
-                }
+            if (sucursalesDetectadas.size > sucursalesDisponibles.length) {
+                sucursalesDisponibles = Array.from(sucursalesDetectadas);
+                guardarCacheSucursalesLocal(sucursalesDisponibles);
+                renderizarSelectoresSucursales(document.getElementById('buscadorSucursalReporte')?.value || "");
             }
 
-            if (document.getElementById('tab-ventas').classList.contains('active')) {
-                renderizarVentas(inventarioGlobal);
-            }
-            if (document.getElementById('tab-inventario').classList.contains('active')) {
-                renderizarInventario(inventarioGlobal);
-                actualizarResumenInventario(inventarioGlobal);
-            }
+            inventarioCompletoNube = todos;
+            aplicarInventarioSucursalActual();
 
             const pendientes = leerVentasPendientes().length;
-            const sufijoPend = pendientes > 0 ? ` | ⏳ ${pendientes} pendiente(s)` : "";
-            const statusDiv = document.getElementById('syncStatus');
-            statusDiv.innerHTML = `✅ Conectado (${inventarioGlobal.length.toLocaleString()} prod. en ${sucursalActual})${sufijoPend}`;
-            statusDiv.style.background = "#E8F5E9";
-            statusDiv.style.color = "#2E7D32";
-
             if (pendientes > 0 && navigator.onLine) {
                 sincronizarVentasPendientes(false);
             }
         }, (error) => {
             console.error("Error al sincronizar inventario: ", error);
-            if (!cargarInventarioDesdeCacheLocal(nombreSucursal)) {
+            if (!cargarInventarioDesdeCacheLocal(sucursalActual)) {
                 const statusDiv = document.getElementById('syncStatus');
                 statusDiv.innerHTML = `⚠️ Error de conexión con la nube: ${error.code || error.message}`;
                 statusDiv.style.background = "#FFEBEE";
@@ -2044,53 +2097,33 @@
         });
     }
 
-    function suscribirVentasSucursal(nombreSucursalRep) {
+    function suscribirVentasCompletas() {
         if (!db) return;
         if (unsubscribeVentas) {
             unsubscribeVentas();
             unsubscribeVentas = null;
         }
 
-        const procesarSnapshotVentas = (snapshot) => {
+        unsubscribeVentas = onSnapshot(collection(db, "ventas_farmacia"), (snapshot) => {
             const lista = [];
             snapshot.forEach((docSnap) => {
-                lista.push({ id: docSnap.id, ...docSnap.data() });
+                const data = docSnap.data() || {};
+                const sucNorm = normalizarSucursalDoc(data);
+                const fechaNorm = data.fecha || (data.fechaHora ? String(data.fechaHora).slice(0, 10) : "");
+                const mesNorm = data.mes || (fechaNorm ? fechaNorm.slice(0, 7) : "");
+                lista.push({
+                    id: docSnap.id,
+                    ...data,
+                    sucursal: sucNorm,
+                    fecha: fechaNorm,
+                    mes: mesNorm
+                });
             });
 
-            const pendientesSucursal = leerVentasPendientes().filter(
-                v => normalizarSucursalDoc(v) === nombreSucursalRep
-            );
-
-            const combinadas = [...pendientesSucursal, ...lista].sort((a, b) =>
-                String(b.fechaHora || b.fecha || "").localeCompare(String(a.fechaHora || a.fecha || ""))
-            );
-
-            ventasHistoricasGlobal = combinadas;
-            sincronizarCorteHoyDesdeVentas(ventasHistoricasGlobal);
-
-            if (document.getElementById('tab-reportes').classList.contains('active')) {
-                renderizarReportesDiariosYMensuales(ventasHistoricasGlobal);
-            } else {
-                reportesDesactualizados = true;
-            }
-        };
-
-        const qOrdenada = query(
-            collection(db, "ventas_farmacia"),
-            where("sucursal", "==", nombreSucursalRep),
-            orderBy("fechaHora", "desc"),
-            limit(400)
-        );
-
-        unsubscribeVentas = onSnapshot(qOrdenada, procesarSnapshotVentas, (error) => {
-            console.warn("Fallback sin orderBy en ventas_farmacia:", error);
-            const qSimple = query(
-                collection(db, "ventas_farmacia"),
-                where("sucursal", "==", nombreSucursalRep)
-            );
-            unsubscribeVentas = onSnapshot(qSimple, procesarSnapshotVentas, (err2) => {
-                console.error("Error al leer ventas de la sucursal:", err2);
-            });
+            ventasCompletasNube = lista;
+            aplicarVentasSucursalReporte();
+        }, (error) => {
+            console.error("Error al leer ventas de Firestore:", error);
         });
     }
 
@@ -2110,50 +2143,42 @@
             sucursalReporteFiltro = sucursalActual;
         }
         renderizarSelectoresSucursales(document.getElementById('buscadorSucursalReporte')?.value || "");
-        cargarInventarioDesdeCacheLocal(sucursalActual);
-        suscribirInventarioSucursal(sucursalActual);
+
+        if (inventarioCompletoNube.length > 0) {
+            aplicarInventarioSucursalActual();
+        } else {
+            cargarInventarioDesdeCacheLocal(sucursalActual);
+        }
 
         if (sucursalReporteFiltro === sucursalActual) {
-            suscribirVentasSucursal(sucursalReporteFiltro);
+            aplicarVentasSucursalReporte();
         }
     }
 
-    window.cambiarSucursalReporte = async function(nuevaSucursalRep) {
+    window.cambiarSucursalReporte = function(nuevaSucursalRep) {
         if (!nuevaSucursalRep) return;
         sucursalReporteFiltro = nuevaSucursalRep;
         actualizarEtiquetasSucursal();
 
-        if (sucursalReporteFiltro === sucursalActual) {
+        if (inventarioCompletoNube.length > 0) {
+            inventarioReporteFiltrado = filtrarInventarioPorSucursalDesdeCompleta(sucursalReporteFiltro);
+        } else if (sucursalReporteFiltro === sucursalActual) {
             inventarioReporteFiltrado = inventarioGlobal;
         } else {
             const cachedRep = leerCacheInventarioLocal(sucursalReporteFiltro);
-            if (cachedRep.length > 0) {
-                inventarioReporteFiltrado = cachedRep.map(raw => {
-                    const sucursalNorm = normalizarSucursalDoc(raw);
-                    const usosNorm = raw.usosClinicos ? String(raw.usosClinicos).trim() : "";
-                    return {
-                        ...raw,
-                        sucursal: sucursalNorm,
-                        usosClinicos: usosNorm,
-                        _busqueda: construirTextoBusquedaProducto({ ...raw, usosClinicos: usosNorm }, sucursalNorm)
-                    };
-                });
-            }
-            if (navigator.onLine && db) {
-                try {
-                    const snapInvRep = await getDocs(
-                        query(collection(db, "inventario_farmacia"), where("sucursal", "==", sucursalReporteFiltro))
-                    );
-                    const listaFresca = snapInvRep.docs.map(d => prepararProducto(d));
-                    inventarioReporteFiltrado = listaFresca;
-                    guardarCacheInventarioLocal(sucursalReporteFiltro, listaFresca);
-                } catch (e) {
-                    console.warn("No se pudo actualizar inventario de sucursal de reporte en red:", e);
-                }
-            }
+            inventarioReporteFiltrado = cachedRep.map(raw => {
+                const sucursalNorm = normalizarSucursalDoc(raw);
+                const usosNorm = raw.usosClinicos ? String(raw.usosClinicos).trim() : "";
+                return {
+                    ...raw,
+                    sucursal: sucursalNorm,
+                    usosClinicos: usosNorm,
+                    _busqueda: construirTextoBusquedaProducto({ ...raw, usosClinicos: usosNorm }, sucursalNorm)
+                };
+            });
         }
 
-        suscribirVentasSucursal(sucursalReporteFiltro);
+        aplicarVentasSucursalReporte();
 
         if (document.getElementById('tab-reportes').classList.contains('active')) {
             actualizarReportesInventario(inventarioReporteFiltrado);
@@ -2202,8 +2227,8 @@
             sucursalReporteFiltro = sucursalActual;
         }
         renderizarSelectoresSucursales();
-        suscribirInventarioSucursal(sucursalActual);
-        suscribirVentasSucursal(sucursalReporteFiltro);
+        suscribirInventarioCompleto();
+        suscribirVentasCompletas();
     }
     cargarSucursales();
 
@@ -2350,8 +2375,8 @@
         }
 
         renderizarSelectoresSucursales(document.getElementById('buscadorSucursalReporte')?.value || "");
-        suscribirInventarioSucursal(sucursalActual);
-        suscribirVentasSucursal(sucursalReporteFiltro);
+        aplicarInventarioSucursalActual();
+        aplicarVentasSucursalReporte();
 
         if (borrarEnBaseDatos) {
             alert(
@@ -2465,9 +2490,8 @@
         if (!ventaId && ventaIdLocal) {
             const pendientes = leerVentasPendientes().filter(v => v.idLocal !== ventaIdLocal);
             guardarVentasPendientes(pendientes);
-            ventasHistoricasGlobal = ventasHistoricasGlobal.filter(v => v.idLocal !== ventaIdLocal);
-            sincronizarCorteHoyDesdeVentas(ventasHistoricasGlobal);
-            renderizarReportesDiariosYMensuales(ventasHistoricasGlobal);
+            ventasCompletasNube = ventasCompletasNube.filter(v => v.idLocal !== ventaIdLocal);
+            aplicarVentasSucursalReporte();
             alert("Venta pendiente local eliminada/anulada.");
             return;
         }
@@ -2524,11 +2548,10 @@
 
             await conTimeout(batch.commit(), 10000, "Tiempo agotado al guardar la anulación");
 
-            ventasHistoricasGlobal = ventasHistoricasGlobal.map(v =>
+            ventasCompletasNube = ventasCompletasNube.map(v =>
                 v.id === ventaId ? { ...v, estado: "anulada", anuladaEn: new Date().toISOString() } : v
             );
-            sincronizarCorteHoyDesdeVentas(ventasHistoricasGlobal);
-            renderizarReportesDiariosYMensuales(ventasHistoricasGlobal);
+            aplicarVentasSucursalReporte();
             alert(`Venta #${ventaObj.numero} anulada y stock devuelto correctamente.`);
         } catch (err) {
             console.error("Error al anular venta:", err);
@@ -3302,7 +3325,9 @@
         } else if (pestaña === 'reportes') {
             document.getElementById('btnTabRep').classList.add('active');
             document.getElementById('tab-reportes').classList.add('active');
-            if (sucursalReporteFiltro === sucursalActual) {
+            if (inventarioCompletoNube.length > 0) {
+                inventarioReporteFiltrado = filtrarInventarioPorSucursalDesdeCompleta(sucursalReporteFiltro);
+            } else if (sucursalReporteFiltro === sucursalActual) {
                 inventarioReporteFiltrado = inventarioGlobal;
             } else if (!inventarioReporteFiltrado || inventarioReporteFiltrado.length === 0) {
                 const cachedRep = leerCacheInventarioLocal(sucursalReporteFiltro);
@@ -3324,11 +3349,10 @@
                     inventarioReporteFiltrado = snapInvRep.docs.map(d => prepararProducto(d));
                 }
             }
-            if (reportesDesactualizados) {
-                actualizarReportesInventario(inventarioReporteFiltrado);
-                renderizarReportesDiariosYMensuales(ventasHistoricasGlobal);
-                reportesDesactualizados = false;
-            }
+            aplicarVentasSucursalReporte();
+            actualizarReportesInventario(inventarioReporteFiltrado);
+            renderizarReportesDiariosYMensuales(ventasHistoricasGlobal);
+            reportesDesactualizados = false;
         } else if (pestaña === 'configuracion') {
             document.getElementById('btnTabConf').classList.add('active');
             document.getElementById('tab-configuracion').classList.add('active');
