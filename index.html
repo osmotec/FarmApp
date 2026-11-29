@@ -457,6 +457,8 @@
     <hr style="border: 0; border-top: 1px dashed #000; margin: 5px 0;">
     <div style="font-size: 11px;">Ticket de Venta</div>
     <div style="font-size: 11px;" id="ticketFechaHora"></div>
+    <div style="font-size: 11px; margin-top: 3px;"><strong>Cliente:</strong> <span id="ticketClienteNombre">Consumidor Final</span></div>
+    <div style="font-size: 11px;"><strong>NIT:</strong> <span id="ticketClienteNit">CF</span></div>
     <hr style="border: 0; border-top: 1px dashed #000; margin: 5px 0;">
     <div id="ticketContenidoItems"></div>
     <hr style="border: 0; border-top: 1px dashed #000; margin: 5px 0;">
@@ -512,7 +514,7 @@
             </div>
             <div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #ddd;">
                 <span>Efectivo Recibido:</span>
-                <span id="cartaEfectivoTexto" style="white-space: nowrap;">Q0.00</span>
+                <span id="cartaEfectivoTexto" style="white-space: nowrap;">Q0.00</strong>
             </div>
             <div style="display: flex; justify-content: space-between; padding: 4px 0; font-weight: bold; color: #0D47A1;">
                 <span>Su Vuelto:</span>
@@ -1587,12 +1589,17 @@
         const sel = document.getElementById('selectorClienteVenta');
         if (sel) sel.value = "";
 
+        const coincide = clientesGlobal.find(
+            c => c.nombre.toLowerCase() === nombreVal.toLowerCase() ||
+                 (nitVal && c.nit.toLowerCase() === nitVal.toLowerCase())
+        );
+
         clienteSeleccionadoVenta = {
-            id: "",
+            id: coincide ? coincide.id : "",
             nombre: nombreVal || "Consumidor Final",
             nit: nitVal ? nitVal.toUpperCase() : "CF",
-            direccion: "",
-            correo: ""
+            direccion: coincide ? (coincide.direccion || "") : "",
+            correo: coincide ? (coincide.correo || "") : ""
         };
     }
 
@@ -3678,8 +3685,11 @@
             return;
         }
 
+        sincronizarClienteVentaManual();
         const nombreClienteFinal = (document.getElementById('clienteVentaNombre')?.value || "").trim() || clienteSeleccionadoVenta.nombre || "Consumidor Final";
         const nitClienteFinal = ((document.getElementById('clienteVentaNit')?.value || "").trim() || clienteSeleccionadoVenta.nit || "CF").toUpperCase();
+        const direccionClienteFinal = clienteSeleccionadoVenta.direccion || "";
+        const correoClienteFinal = clienteSeleccionadoVenta.correo || "";
 
         procesandoVenta = true;
         const btnTermica = document.getElementById('btnCobrarTermica');
@@ -3764,6 +3774,8 @@
 
             document.getElementById('ticketSucursalNombre').innerText = sucursalActual;
             document.getElementById('ticketFechaHora').innerText = ahora.toLocaleString();
+            document.getElementById('ticketClienteNombre').innerText = nombreClienteFinal;
+            document.getElementById('ticketClienteNit').innerText = nitClienteFinal;
             document.getElementById('ticketContenidoItems').innerHTML = htmlItemsTicket;
             document.getElementById('ticketTotalTexto').innerText = `TOTAL: Q${total.toFixed(2)}`;
             document.getElementById('ticketEfectivoTexto').innerText = `Efectivo: Q${efectivo.toFixed(2)}`;
@@ -3777,8 +3789,8 @@
             const dirWrap = document.getElementById('cartaClienteDireccionWrap');
             const dirSpan = document.getElementById('cartaClienteDireccion');
             if (dirWrap && dirSpan) {
-                if (clienteSeleccionadoVenta.direccion) {
-                    dirSpan.innerText = clienteSeleccionadoVenta.direccion;
+                if (direccionClienteFinal) {
+                    dirSpan.innerText = direccionClienteFinal;
                     dirWrap.style.display = 'inline';
                 } else {
                     dirWrap.style.display = 'none';
@@ -3788,8 +3800,8 @@
             const corWrap = document.getElementById('cartaClienteCorreoWrap');
             const corSpan = document.getElementById('cartaClienteCorreo');
             if (corWrap && corSpan) {
-                if (clienteSeleccionadoVenta.correo) {
-                    corSpan.innerText = clienteSeleccionadoVenta.correo;
+                if (correoClienteFinal) {
+                    corSpan.innerText = correoClienteFinal;
                     corWrap.style.display = 'inline';
                 } else {
                     corWrap.style.display = 'none';
@@ -3801,14 +3813,14 @@
             document.getElementById('cartaEfectivoTexto').innerText = `Q${efectivo.toFixed(2)}`;
             document.getElementById('cartaVueltoTexto').innerText = `Q${(efectivo - total).toFixed(2)}`;
 
-            seleccionarClienteEnVenta("");
-
             document.body.classList.remove('modo-impresion-termica', 'modo-impresion-carta', 'modo-impresion-pdf');
             if (tipoImpresion === 'termica') {
                 document.body.classList.add('modo-impresion-termica');
             } else {
                 document.body.classList.add('modo-impresion-carta');
             }
+
+            seleccionarClienteEnVenta("");
 
             setTimeout(() => {
                 try {
@@ -3841,6 +3853,8 @@
                 sucursal: sucursalActual,
                 clienteNombre: nombreClienteFinal,
                 clienteNit: nitClienteFinal,
+                clienteDireccion: direccionClienteFinal,
+                clienteCorreo: correoClienteFinal,
                 estado: "activa",
                 fechaHora: ahora.toISOString(),
                 fecha: fechaIso,
@@ -3870,6 +3884,8 @@
                     sucursal: sucursalActual,
                     clienteNombre: nombreClienteFinal,
                     clienteNit: nitClienteFinal,
+                    clienteDireccion: direccionClienteFinal,
+                    clienteCorreo: correoClienteFinal,
                     estado: "activa",
                     fechaHora: ahora.toISOString(),
                     fecha: fechaIso,
@@ -4914,4 +4930,4 @@
 </script>
 
 </body>
-</html>
+    </html>
