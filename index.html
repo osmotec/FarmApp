@@ -514,7 +514,7 @@
             </div>
             <div style="display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #ddd;">
                 <span>Efectivo Recibido:</span>
-                <span id="cartaEfectivoTexto" style="white-space: nowrap;">Q0.00</strong>
+                <span id="cartaEfectivoTexto" style="white-space: nowrap;">Q0.00</span>
             </div>
             <div style="display: flex; justify-content: space-between; padding: 4px 0; font-weight: bold; color: #0D47A1;">
                 <span>Su Vuelto:</span>
@@ -1135,7 +1135,7 @@
         <div class="footer-propiedad">Propiedad de <strong>OSMOTEC, Los Amates</strong></div>
     </div>
 
-    <!-- PESTAÑA 5: AJUSTES (SUCURSALES, PIN Y RESPALDO) -->
+    <!-- PESTAÑA 5: AJUSTES (SUCURSALES, PIN, LIMPIEZA ANUAL Y RESPALDO) -->
     <div id="tab-configuracion" class="tab-content">
         <div class="form-section" style="border-left: 4px solid var(--accent);">
             <h3 style="color: var(--primary);">🏪 Administrar Sucursales de la Farmacia</h3>
@@ -1152,6 +1152,34 @@
                     <option value="Farmacia FarmApp POS - Principal">Farmacia FarmApp POS - Principal</option>
                 </select>
                 <button class="btn" style="background-color: var(--danger);" onclick="eliminarSucursal()">🗑️ Eliminar Sucursal Seleccionada</button>
+            </div>
+        </div>
+
+        <div class="form-section" style="border-left: 4px solid var(--danger); background: #FFF8F8;">
+            <h3 style="color: var(--danger);">🧹 Eliminar Historial Anual de Reportes (Ahorrar Lecturas Firebase)</h3>
+            <p style="font-size: 0.85rem; color: #555; text-align: center;">
+                Elimina de Firebase (<code>ventas_farmacia</code>) los registros de ventas de un año completo para reducir el consumo de lecturas diarias y mantener la base de datos rápida. Requiere PIN de Administrador.
+            </p>
+            <div class="row" style="margin-top: 10px;">
+                <div class="form-group col">
+                    <label for="selectorAnioEliminarHistorial">Año a eliminar:</label>
+                    <select id="selectorAnioEliminarHistorial" style="background: white; font-weight: bold;"></select>
+                </div>
+                <div class="form-group col">
+                    <label for="alcanceEliminarHistorial">Sucursal:</label>
+                    <select id="alcanceEliminarHistorial" style="background: white;">
+                        <option value="ACTUAL">Solo Sucursal Activa</option>
+                        <option value="TODAS">Todas las Sucursales</option>
+                    </select>
+                </div>
+            </div>
+            <div class="row" style="margin-top: 4px;">
+                <div class="col">
+                    <button type="button" class="btn" style="background-color: #1976D2;" onclick="descargarRespaldoVentasAnual()">📥 Respaldar Año (.json)</button>
+                </div>
+                <div class="col">
+                    <button type="button" class="btn" id="btnEliminarHistorialAnual" style="background-color: var(--danger);" onclick="eliminarHistorialAnualReportes()">🗑️ Eliminar Historial del Año</button>
+                </div>
             </div>
         </div>
 
@@ -1782,6 +1810,41 @@
         }
     }
 
+    function actualizarSelectorAniosHistorial() {
+        const selAnio = document.getElementById('selectorAnioEliminarHistorial');
+        if (!selAnio) return;
+
+        const valorPrevio = selAnio.value;
+        const anioActual = new Date().getFullYear();
+        const aniosSet = new Set([anioActual, anioActual - 1, anioActual - 2]);
+
+        (ventasCompletasNube || []).forEach(v => {
+            const fechaStr = String(v.fecha || v.fechaHora || "").trim();
+            if (fechaStr.length >= 4) {
+                const yr = parseInt(fechaStr.slice(0, 4), 10);
+                if (!isNaN(yr) && yr >= 2000 && yr <= 2100) {
+                    aniosSet.add(yr);
+                }
+            }
+        });
+
+        const aniosOrdenados = Array.from(aniosSet).sort((a, b) => b - a);
+        selAnio.innerHTML = "";
+        aniosOrdenados.forEach(yr => {
+            const opt = document.createElement("option");
+            opt.value = String(yr);
+            opt.textContent = `Año ${yr}`;
+            selAnio.appendChild(opt);
+        });
+
+        if (valorPrevio && aniosOrdenados.includes(Number(valorPrevio))) {
+            selAnio.value = valorPrevio;
+        } else if (aniosOrdenados.includes(anioActual - 1)) {
+            selAnio.value = String(anioActual - 1);
+        }
+    }
+    actualizarSelectorAniosHistorial();
+
     function aplicarVentasSucursalReporte() {
         const ventasSucursal = ventasCompletasNube.filter(
             v => normalizarSucursalDoc(v) === sucursalReporteFiltro
@@ -2128,6 +2191,7 @@
             });
 
             ventasCompletasNube = lista;
+            actualizarSelectorAniosHistorial();
             aplicarVentasSucursalReporte();
         }, (error) => {
             console.error("Error al leer ventas de Firestore:", error);
@@ -2288,6 +2352,156 @@
 
         return eliminados;
     }
+
+    window.descargarRespaldoVentasAnual = function() {
+        const anio = document.getElementById('selectorAnioEliminarHistorial')?.value;
+        const alcance = document.getElementById('alcanceEliminarHistorial')?.value || "ACTUAL";
+        if (!anio) return;
+
+        const ventasFiltradas = (ventasCompletasNube || []).filter(v => {
+            const fechaStr = String(v.fecha || v.fechaHora || "");
+            const coincideAnio = fechaStr.startsWith(`${anio}-`);
+            if (!coincideAnio) return false;
+            if (alcance === "ACTUAL") {
+                return normalizarSucursalDoc(v) === sucursalActual;
+            }
+            return true;
+        });
+
+        if (ventasFiltradas.length === 0) {
+            alert(`No hay ventas registradas del año ${anio} para respaldar.`);
+            return;
+        }
+
+        try {
+            const datosJSON = JSON.stringify(ventasFiltradas, null, 2);
+            const blob = new Blob([datosJSON], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const sufijo = alcance === "ACTUAL"
+                ? sucursalActual.replace(/[^a-zA-Z0-9_-]/g, "_")
+                : "todas_sucursales";
+            a.download = `respaldo_ventas_${anio}_${sufijo}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            alert("No se pudo generar el respaldo JSON de ventas.");
+        }
+    };
+
+    window.eliminarHistorialAnualReportes = async function() {
+        const selAnio = document.getElementById('selectorAnioEliminarHistorial');
+        const selAlcance = document.getElementById('alcanceEliminarHistorial');
+        const btnEliminar = document.getElementById('btnEliminarHistorialAnual');
+
+        const anio = selAnio ? selAnio.value : "";
+        const alcance = selAlcance ? selAlcance.value : "ACTUAL";
+
+        if (!anio) {
+            alert("Selecciona el año del historial que deseas eliminar.");
+            return;
+        }
+
+        if (!navigator.onLine || !db) {
+            alert("Necesitas conexión a Internet para eliminar registros en Firebase.");
+            return;
+        }
+
+        const pinIngresado = prompt(`🔐 Ingrese el PIN de Administrador para eliminar el historial anual de reportes (${anio}):`);
+        if (pinIngresado === null) return;
+        if (pinIngresado.trim() !== pinActualSistema) {
+            alert("PIN de administrador incorrecto. Operación cancelada.");
+            return;
+        }
+
+        const fechaInicio = `${anio}-01-01`;
+        const fechaFin = `${anio}-12-31`;
+        const descripcionAlcance = alcance === "ACTUAL"
+            ? `la sucursal "${sucursalActual}"`
+            : "TODAS las sucursales";
+
+        if (btnEliminar) {
+            btnEliminar.disabled = true;
+            btnEliminar.innerText = "⏳ Buscando registros...";
+        }
+
+        try {
+            const qVentasAnio = query(
+                collection(db, "ventas_farmacia"),
+                where("fecha", ">=", fechaInicio),
+                where("fecha", "<=", fechaFin)
+            );
+            const snapVentas = await conTimeout(
+                getDocs(qVentasAnio),
+                15000,
+                "Tiempo agotado al consultar ventas en Firebase"
+            );
+
+            const docsAEliminar = snapVentas.docs.filter(d => {
+                if (alcance === "ACTUAL") {
+                    return normalizarSucursalDoc(d.data()) === sucursalActual;
+                }
+                return true;
+            });
+
+            if (docsAEliminar.length === 0) {
+                alert(`No se encontraron registros de ventas del año ${anio} en ${descripcionAlcance}.`);
+                return;
+            }
+
+            const confirmar = confirm(
+                `⚠️ ELIMINACIÓN PERMANENTE DE HISTORIAL ANUAL\n\n` +
+                `• Año: ${anio} (${fechaInicio} al ${fechaFin})\n` +
+                `• Alcance: ${descripcionAlcance}\n` +
+                `• Registros de ventas a borrar en Firebase: ${docsAEliminar.length}\n\n` +
+                `Esto libera espacio y ahorra lecturas en Firebase. Esta acción no se puede deshacer.\n` +
+                `¿Deseas eliminar definitivamente estos ${docsAEliminar.length} registros?`
+            );
+            if (!confirmar) return;
+
+            if (btnEliminar) {
+                btnEliminar.innerText = `⏳ Borrando (${docsAEliminar.length})...`;
+            }
+
+            let eliminados = 0;
+            let batch = writeBatch(db);
+            let opsEnBatch = 0;
+
+            for (const docSnap of docsAEliminar) {
+                batch.delete(docSnap.ref);
+                eliminados++;
+                opsEnBatch++;
+
+                if (opsEnBatch === 450) {
+                    await conTimeout(batch.commit(), 15000, "Tiempo agotado al borrar lote en Firebase");
+                    batch = writeBatch(db);
+                    opsEnBatch = 0;
+                }
+            }
+
+            if (opsEnBatch > 0) {
+                await conTimeout(batch.commit(), 15000, "Tiempo agotado al borrar lote en Firebase");
+            }
+
+            const idsBorrados = new Set(docsAEliminar.map(d => d.id));
+            ventasCompletasNube = ventasCompletasNube.filter(v => !idsBorrados.has(v.id));
+            actualizarSelectorAniosHistorial();
+            aplicarVentasSucursalReporte();
+
+            alert(`✅ Historial anual eliminado con éxito.\n• Registros borrados de Firebase (${anio}): ${eliminados}`);
+        } catch (err) {
+            console.error("Error al eliminar historial anual:", err);
+            alert(`No se pudo completar la eliminación: ${err.message || err}`);
+        } finally {
+            if (btnEliminar) {
+                btnEliminar.disabled = false;
+                btnEliminar.innerText = "🗑️ Eliminar Historial del Año";
+            }
+        }
+    };
 
     window.eliminarSucursal = async function() {
         const selEliminar = document.getElementById('selectorEliminarSucursal');
@@ -3363,6 +3577,7 @@
         } else if (pestaña === 'configuracion') {
             document.getElementById('btnTabConf').classList.add('active');
             document.getElementById('tab-configuracion').classList.add('active');
+            actualizarSelectorAniosHistorial();
         }
     }
 
@@ -4930,4 +5145,4 @@
 </script>
 
 </body>
-    </html>
+</html>
